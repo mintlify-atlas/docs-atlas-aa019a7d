@@ -1,0 +1,113 @@
+{
+  "projectType": "infrastructure",
+  "projectName": "Linux Kernel",
+  "projectDescription": "The Linux kernel is the core of any Linux operating system, managing hardware, system resources, memory, processes, networking, and providing fundamental services for all other software.",
+  "theme": "aspen",
+  "primaryColor": "#040404",
+  "lightColor": "#fc9b33",
+  "darkColor": "#049dde",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart-build",
+              "contributing"
+            ]
+          },
+          {
+            "group": "Kernel Internals",
+            "pages": [
+              "internals/architecture",
+              "internals/memory-management",
+              "internals/process-scheduler",
+              "internals/networking-stack",
+              "internals/filesystems"
+            ]
+          },
+          {
+            "group": "Development Guide",
+            "pages": [
+              "development/coding-style",
+              "development/submitting-patches",
+              "development/debugging",
+              "development/rust-in-kernel"
+            ]
+          },
+          {
+            "group": "Administration",
+            "pages": [
+              "admin/kernel-parameters",
+              "admin/sysctl",
+              "admin/modules",
+              "admin/security-hardening"
+            ]
+          },
+          {
+            "group": "Driver Development",
+            "pages": [
+              "drivers/overview",
+              "drivers/device-model",
+              "drivers/dma-api",
+              "drivers/power-management"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Core APIs",
+            "pages": [
+              "api/memory-allocation",
+              "api/locking-primitives",
+              "api/workqueue",
+              "api/rcu"
+            ]
+          },
+          {
+            "group": "Subsystem APIs",
+            "pages": [
+              "api/networking",
+              "api/block-layer",
+              "api/security-lsm"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Preemptible multi-tasking with CFS (Completely Fair Scheduler) and real-time scheduling policies",
+    "Virtual memory management with demand paging, NUMA support, and huge pages",
+    "Monolithic kernel with loadable kernel modules for extensibility",
+    "Comprehensive networking stack with TCP/IP, IPv6, eBPF, and XDP support",
+    "Virtual File System (VFS) abstraction layer supporting ext4, btrfs, xfs, and dozens more",
+    "Linux Security Modules (LSM) framework with SELinux, AppArmor, and seccomp",
+    "Device driver model with unified power management and hotplug support",
+    "eBPF (extended Berkeley Packet Filter) for safe in-kernel programmability",
+    "Rust programming language support as a second language alongside C",
+    "Support for 20+ CPU architectures including x86, ARM64, RISC-V, and more"
+  ],
+  "publicApiSurface": [
+    "SYSCALL_DEFINE macros — system call interface (unistd.h)",
+    "kmalloc / kfree / vmalloc — kernel memory allocation API",
+    "spin_lock / mutex_lock / rw_semaphore — locking primitives",
+    "schedule() / wake_up() — process scheduler interface",
+    "sk_buff (skb) — network packet buffer API",
+    "request_irq / free_irq — interrupt handling API",
+    "module_init / module_exit — loadable kernel module interface",
+    "register_filesystem / unregister_filesystem — VFS filesystem registration",
+    "security_hook_list — Linux Security Module (LSM) hook interface",
+    "bpf_prog_load — eBPF program loading interface",
+    "platform_driver_register — platform device driver registration",
+    "dma_alloc_coherent / dma_free_coherent — DMA allocation API",
+    "printk / dev_err / dev_info — kernel logging API",
+    "EXPORT_SYMBOL / EXPORT_SYMBOL_GPL — symbol export for modules"
+  ]
+}

@@ -1,0 +1,557 @@
+---
+title: "Linux Security Module (LSM) API"
+description: "Kernel API reference for the Linux Security Module framework — hook registration, security_add_hooks(), key LSM hooks, BPF LSM, LSM stacking, and private blob management."
+---
+
+The Linux Security Module (LSM) framework provides a set of hook points throughout the kernel that allow security subsystems to enforce mandatory access control (MAC) policies without modifying core kernel code. Multiple LSMs can be active simultaneously through **LSM stacking**.
+
+<CardGroup cols={3}>
+  <Card title="Framework" icon="shield" href="#lsm-framework">
+    Architecture, `security_hook_list`, and registration
+  </Card>
+  <Card title="Key Hooks" icon="hook" href="#key-lsm-hooks">
+    `inode_permission`, `file_open`, `task_kill`, `socket_connect`
+  </Card>
+  <Card title="BPF LSM" icon="bolt" href="#bpf-lsm">
+    `bpf_lsm_*` hooks for policy without kernel modules
+  </Card>
+</CardGroup>
+
+---
+
+## LSM Framework
+
+The LSM framework was introduced to allow multiple security models to coexist in the kernel without requiring separate kernel builds. It works via a static call table (`static_calls_table`) generated at build time from `include/linux/lsm_hook_defs.h`. Each hook site in the kernel calls through this table, and each active LSM registers a callback for the hooks it cares about.
+
+**Boot-time LSM order** is controlled by the `lsm=` kernel command-line parameter (e.g., `lsm=lockdown,yama,selinux,bpf`). The `security/Kconfig` option `CONFIG_LSM` sets the compile-time default order.
+
+```c
+/* From security/security.c */
+bool lsm_debug __ro_after_init;
+unsigned int lsm_active_cnt __ro_after_init;
+const struct lsm_id *lsm_idlist[MAX_LSM_COUNT];
+```
+
+### Core Data Structures
+
+<AccordionGroup>
+  <Accordion title="struct lsm_id — LSM identity">
+    ```c
+    /* include/linux/lsm_hooks.h */
+    struct lsm_id {
+        const char *name; /* approved LSM name, e.g., "selinux", "apparmor" */
+        u64         id;   /* LSM ID from uapi/linux/lsm.h */
+    };
+    ```
+
+    Each LSM defines exactly one `lsm_id`. The `name` must be approved by the LSM maintainers. The `id` is a stable numeric identifier used by userspace (e.g., for `lsm_get_self_attr()` syscall).
+  </Accordion>
+
+  <Accordion title="struct security_hook_list — a single hook entry">
+    ```c
+    /* include/linux/lsm_hooks.h */
+    struct security_hook_list {
+        struct lsm_static_call   *scalls; /* static call slot(s) in the table */
+        union security_list_options hook; /* the callback function pointer */
+        const struct lsm_id      *lsmid; /* owning LSM's identity */
+    } __randomize_layout;
+    ```
+
+    One `security_hook_list` entry is created per hook an LSM implements. The `LSM_HOOK_INIT()` macro fills in the `scalls` and `hook` fields:
+
+    ```c
+    static struct security_hook_list my_lsm_hooks[] __ro_after_init = {
+        LSM_HOOK_INIT(inode_permission, my_inode_permission),
+        LSM_HOOK_INIT(file_open,        my_file_open),
+        LSM_HOOK_INIT(task_kill,        my_task_kill),
+    };
+    ```
+  </Accordion>
+
+  <Accordion title="struct lsm_blob_sizes — private data sizing">
+    ```c
+    /* include/linux/lsm_hooks.h */
+    struct lsm_blob_sizes {
+        unsigned int lbs_cred;         /* bytes in struct cred */
+        unsigned int lbs_file;         /* bytes in struct file */
+        unsigned int lbs_inode;        /* bytes in struct inode */
+        unsigned int lbs_sock;         /* bytes in struct sock */
+        unsigned int lbs_superblock;   /* bytes in struct super_block */
+        unsigned int lbs_ipc;          /* bytes in IPC structs */
+        unsigned int lbs_task;         /* bytes in struct task_struct */
+        unsigned int lbs_xattr_count;  /* xattr slots in inode security init */
+        unsigned int lbs_bdev;         /* bytes in struct block_device */
+        unsigned int lbs_bpf_map;      /* bytes in struct bpf_map */
+        unsigned int lbs_bpf_prog;     /* bytes in struct bpf_prog */
+        /* ... additional fields ... */
+    };
+    ```
+
+    LSMs declare the size of their private data blobs here. The LSM framework aggregates all LSM blob sizes and carves out non-overlapping regions within each kernel object's security pointer. Use the `lsm_cred_slot()`, `lsm_file_slot()`, etc. accessors to retrieve your blob.
+  </Accordion>
+
+  <Accordion title="struct lsm_info — module registration descriptor">
+    ```c
+    /* include/linux/lsm_hooks.h */
+    struct lsm_info {
+        const struct lsm_id     *id;      /* LSM identity */
+        enum lsm_order           order;   /* LSM_ORDER_FIRST/-MUTABLE/-LAST */
+        unsigned long            flags;   /* LSM_FLAG_* */
+        struct lsm_blob_sizes   *blobs;   /* blob size requests, or NULL */
+        int                     *enabled; /* controlled by CONFIG_LSM */
+        int (*init)(void);                /* initialization function */
+        /* optional: initcall_early, initcall_core, etc. */
+    };
+    ```
+
+    LSMs are registered by placing a `struct lsm_info` in the `.lsm_info.init` ELF section via `DEFINE_LSM(name)`. The framework discovers and initializes all LSMs in the section at boot.
+  </Accordion>
+</AccordionGroup>
+
+### `security_add_hooks()`
+
+```c
+void security_add_hooks(struct security_hook_list *hooks,
+                        int count,
+                        const struct lsm_id *lsmid);
+```
+
+Registers `count` hook entries from the `hooks` array with the LSM framework. This must be called from the LSM's `init()` function. After this call, the kernel will invoke the registered callbacks at each corresponding hook site.
+
+<ParamField path="hooks" type="struct security_hook_list *" required>
+  Array of hook entries initialized with `LSM_HOOK_INIT()`. Must be `__ro_after_init` to prevent post-init modification.
+</ParamField>
+<ParamField path="count" type="int" required>
+  Number of entries in `hooks`. Typically `ARRAY_SIZE(my_lsm_hooks)`.
+</ParamField>
+<ParamField path="lsmid" type="const struct lsm_id *" required>
+  Pointer to the LSM's `lsm_id`. The framework uses this to associate each hook with its owning LSM for auditing and stacking.
+</ParamField>
+
+---
+
+## Key LSM Hooks
+
+Hook signatures are defined in `include/linux/lsm_hook_defs.h` using the `LSM_HOOK(RET, DEFAULT, NAME, ...)` macro. Below are the most commonly implemented hooks:
+
+<Tabs>
+  <Tab title="File and Inode">
+    ### `inode_permission`
+
+    ```c
+    int inode_permission(struct inode *inode, int mask);
+    ```
+
+    Called by `inode_permission()` in `fs/namei.c` before granting access to an inode. Invoked for every `open()`, `stat()`, `access()`, and directory lookup that checks inode permissions.
+
+    <ParamField path="inode" type="struct inode *">
+      The inode being accessed. The LSM can inspect `inode->i_security` for its private label.
+    </ParamField>
+    <ParamField path="mask" type="int">
+      Bitmask of requested access: `MAY_READ`, `MAY_WRITE`, `MAY_EXEC`, `MAY_APPEND`. May include `MAY_NOT_BLOCK` when called from a non-blocking context.
+    </ParamField>
+
+    Return 0 to allow, negative errno (typically `-EACCES` or `-EPERM`) to deny.
+
+    ---
+
+    ### `file_open`
+
+    ```c
+    int file_open(struct file *file);
+    ```
+
+    Called during `open()` after the file has been opened but before it is returned to userspace. The `file->f_path` and `file->f_flags` are fully populated. This is the preferred hook for controlling file open access because it fires after path resolution and POSIX DAC checks.
+
+    <ParamField path="file" type="struct file *">
+      The newly opened file. Access `file->f_inode` for the inode, `file->f_path` for the path, and `file->f_flags` for open flags (`O_RDONLY`, `O_WRONLY`, etc.).
+    </ParamField>
+
+    Return 0 to allow, negative errno to deny (the file is closed before returning to userspace).
+  </Tab>
+
+  <Tab title="Process and Signal">
+    ### `task_kill`
+
+    ```c
+    int task_kill(struct task_struct *p, struct kernel_siginfo *info,
+                  int sig, const struct cred *cred);
+    ```
+
+    Called before delivering a signal to process `p`. Allows the LSM to control which signals a subject (identified by `cred`) may send to which targets.
+
+    <ParamField path="p" type="struct task_struct *">
+      The target task receiving the signal.
+    </ParamField>
+    <ParamField path="info" type="struct kernel_siginfo *">
+      Signal information. May be `SEND_SIG_NOINFO` or `SEND_SIG_PRIV` for kernel-generated signals.
+    </ParamField>
+    <ParamField path="sig" type="int">
+      Signal number (e.g., `SIGKILL`, `SIGTERM`). `sig == 0` is used for permission checking without actual signal delivery.
+    </ParamField>
+    <ParamField path="cred" type="const struct cred *">
+      Credentials of the sender. May differ from `current->cred` when the signal is sent on behalf of another task.
+    </ParamField>
+
+    Return 0 to allow, `-EPERM` to deny.
+
+    ---
+
+    ### `task_setpgid` / `task_setscheduler`
+
+    Additional process hooks control process group changes, scheduler policy changes, and capability checks. See `include/linux/lsm_hook_defs.h` for the full list.
+  </Tab>
+
+  <Tab title="Network">
+    ### `socket_connect`
+
+    ```c
+    int socket_connect(struct socket *sock, struct sockaddr *address, int addrlen);
+    ```
+
+    Called before a `connect()` syscall is processed. Allows the LSM to control which sockets may connect to which remote endpoints.
+
+    <ParamField path="sock" type="struct socket *">
+      The socket initiating the connection. Access `sock->sk` for the `struct sock`, which contains the LSM's per-socket security blob at `sk->sk_security`.
+    </ParamField>
+    <ParamField path="address" type="struct sockaddr *">
+      The remote address. Cast to `struct sockaddr_in` or `struct sockaddr_in6` based on `address->sa_family`.
+    </ParamField>
+    <ParamField path="addrlen" type="int">
+      Length of the `address` structure.
+    </ParamField>
+
+    Return 0 to allow, negative errno to deny.
+
+    ---
+
+    ### Other Network Hooks
+
+    | Hook | When Called |
+    |------|-------------|
+    | `socket_create` | Before `socket()` syscall creates a socket |
+    | `socket_bind` | Before `bind()` syscall |
+    | `socket_listen` | Before `listen()` syscall |
+    | `socket_accept` | Before returning accepted socket from `accept()` |
+    | `socket_sendmsg` | Before `sendmsg()` / `sendto()` |
+    | `socket_recvmsg` | Before `recvmsg()` / `recvfrom()` |
+    | `sk_alloc_security` | When a `struct sock` is allocated |
+    | `sk_free_security` | When a `struct sock` is freed |
+  </Tab>
+</Tabs>
+
+---
+
+## Writing a Simple LSM Module
+
+<Steps>
+  <Step title="Define LSM identity and blob sizes">
+    ```c
+    /* my_lsm.c */
+    #include <linux/lsm_hooks.h>
+    #include <linux/security.h>
+
+    static const struct lsm_id my_lsm_id = {
+        .name = "my_lsm",
+        .id   = LSM_ID_UNDEF, /* use a real ID from uapi/linux/lsm.h for upstreamed LSMs */
+    };
+
+    /* Request private data on each inode */
+    static struct lsm_blob_sizes my_blob_sizes __ro_after_init = {
+        .lbs_inode = sizeof(struct my_inode_security),
+    };
+    ```
+  </Step>
+
+  <Step title="Implement hook callbacks">
+    ```c
+    static int my_inode_permission(struct inode *inode, int mask)
+    {
+        struct my_inode_security *isec = inode->i_security +
+                                         my_blob_sizes.lbs_inode;
+
+        /* Example: deny write to inodes tagged as read-only by this LSM */
+        if ((mask & MAY_WRITE) && isec->readonly)
+            return -EACCES;
+
+        return 0; /* allow */
+    }
+
+    static int my_file_open(struct file *file)
+    {
+        struct inode *inode = file_inode(file);
+        /* Audit the open event */
+        pr_debug("my_lsm: file_open ino=%lu flags=0x%x\n",
+                 inode->i_ino, file->f_flags);
+        return 0;
+    }
+    ```
+  </Step>
+
+  <Step title="Declare the hook table">
+    ```c
+    static struct security_hook_list my_lsm_hooks[] __ro_after_init = {
+        LSM_HOOK_INIT(inode_permission, my_inode_permission),
+        LSM_HOOK_INIT(file_open,        my_file_open),
+    };
+    ```
+  </Step>
+
+  <Step title="Implement the init function">
+    ```c
+    static int __init my_lsm_init(void)
+    {
+        security_add_hooks(my_lsm_hooks, ARRAY_SIZE(my_lsm_hooks), &my_lsm_id);
+        pr_info("my_lsm: initialized\n");
+        return 0;
+    }
+    ```
+  </Step>
+
+  <Step title="Register with DEFINE_LSM">
+    ```c
+    DEFINE_LSM(my_lsm) = {
+        .id    = &my_lsm_id,
+        .blobs = &my_blob_sizes,
+        .init  = my_lsm_init,
+    };
+    ```
+
+    The `DEFINE_LSM()` macro places the `lsm_info` struct in the `.lsm_info.init` linker section. The LSM framework scans this section at boot and calls `init()` for each enabled LSM in the order specified by the `lsm=` command-line parameter.
+  </Step>
+
+  <Step title="Enable in Kconfig and build">
+    ```kconfig
+    config SECURITY_MY_LSM
+        bool "My LSM"
+        depends on SECURITY
+        default n
+        help
+          Enable the My LSM security module.
+    ```
+
+    ```bash
+    # Enable and rebuild
+    echo CONFIG_SECURITY_MY_LSM=y >> .config
+    make olddefconfig
+    make -j$(nproc)
+
+    # Boot with your LSM enabled
+    # Add to kernel command line:
+    lsm=lockdown,capability,my_lsm
+    ```
+  </Step>
+</Steps>
+
+---
+
+## LSM Stacking
+
+Multiple LSMs can be active simultaneously. The framework calls each LSM's hook in the order specified by `lsm=` and uses the **most restrictive** result: if any hook returns a non-zero (denial) value, the operation is denied.
+
+```text
+lsm=lockdown,yama,selinux,apparmor,bpf
+         │       │       │          │    │
+         │       │       │          │    └── BPF LSM (last)
+         │       │       │          └─────── AppArmor
+         │       │       └────────────────── SELinux
+         │       └────────────────────────── Yama
+         └────────────────────────────────── Lockdown (first)
+```
+
+### LSM Ordering
+
+```c
+enum lsm_order {
+    LSM_ORDER_FIRST   = -1,  /* Capabilities only — runs before all others */
+    LSM_ORDER_MUTABLE =  0,  /* Normal LSMs, ordered by lsm= parameter */
+    LSM_ORDER_LAST    =  1,  /* Integrity (IMA/EVM) — runs after all others */
+};
+```
+
+Set `lsm_info.order` to control where in the call chain your LSM is placed:
+
+```c
+DEFINE_LSM(my_lsm) = {
+    .id    = &my_lsm_id,
+    .order = LSM_ORDER_MUTABLE,  /* standard position */
+    .blobs = &my_blob_sizes,
+    .init  = my_lsm_init,
+};
+```
+
+<Info>
+  `capabilities` is always `LSM_ORDER_FIRST` — it runs before any other LSM on every hook, ensuring POSIX capability checks cannot be bypassed. `integrity` is `LSM_ORDER_LAST` to finalize integrity measurements after all access control decisions.
+</Info>
+
+### LSM Blobs and Private Data
+
+LSMs use **blobs** to store per-object security labels without modifying core kernel structures. The framework reserves space inside objects based on `lsm_blob_sizes` and gives each LSM a non-overlapping slice.
+
+```c
+/* Getting the inode security blob: */
+static inline struct my_inode_security *
+my_inode_security(const struct inode *inode)
+{
+    return inode->i_security + my_blob_sizes.lbs_inode;
+    /* lbs_inode holds the byte offset assigned at init time */
+}
+
+/* Getting the task security blob: */
+static inline struct my_task_security *
+my_task_security(const struct task_struct *task)
+{
+    return task->security + my_blob_sizes.lbs_task;
+}
+
+/* Getting the file security blob: */
+static inline struct my_file_security *
+my_file_security(const struct file *file)
+{
+    return file->f_security + my_blob_sizes.lbs_file;
+}
+```
+
+<Note>
+  The `lbs_*` fields in `my_blob_sizes` are populated by the framework at init time, **not** by the LSM author. The LSM author only sets the **size** (number of bytes needed). The framework resolves the actual offset during boot.
+</Note>
+
+---
+
+## BPF LSM
+
+BPF LSM (`CONFIG_BPF_LSM`) allows security policies to be implemented as BPF programs attached to LSM hook points, without writing a kernel module. It uses `bpf_lsm_*` trampoline functions generated for every hook in `lsm_hook_defs.h`.
+
+<CardGroup cols={2}>
+  <Card title="Use cases" icon="circle-check">
+    - Runtime policy updates without kernel rebuilds
+    - Per-container or per-cgroup security policies
+    - Rapid prototyping of new access controls
+    - Supplementing SELinux or AppArmor with custom rules
+  </Card>
+  <Card title="Limitations" icon="circle-xmark">
+    - Cannot store persistent state across reboots (use maps)
+    - BPF verifier restricts program complexity
+    - Cannot return custom error types (limited to standard errno)
+    - Requires `CAP_BPF` + `CAP_SYS_ADMIN` to load programs
+  </Card>
+</CardGroup>
+
+### Attaching BPF Programs to LSM Hooks
+
+```c
+/* BPF program (kernel side) — compiled with clang and loaded via libbpf */
+
+#include <linux/bpf.h>
+#include <bpf/bpf_helpers.h>
+#include <bpf/bpf_tracing.h>
+
+/* Deny write access to /etc/passwd inode */
+SEC("lsm/file_open")
+int BPF_PROG(my_file_open, struct file *file)
+{
+    struct inode *inode = BPF_CORE_READ(file, f_inode);
+    umode_t mode = BPF_CORE_READ(inode, i_mode);
+    __u64 ino = BPF_CORE_READ(inode, i_ino);
+    __u32 flags = BPF_CORE_READ(file, f_flags);
+
+    /* Block write opens to inode 1234567 (example: /etc/passwd) */
+    if (ino == 1234567 && (flags & O_WRONLY || flags & O_RDWR))
+        return -EACCES;
+
+    return 0;
+}
+
+char LICENSE[] SEC("license") = "GPL";
+```
+
+```c
+/* Loader (userspace) using libbpf */
+#include <bpf/libbpf.h>
+
+struct bpf_object *obj = bpf_object__open("my_lsm.bpf.o");
+bpf_object__load(obj);
+
+struct bpf_program *prog =
+    bpf_object__find_program_by_name(obj, "my_file_open");
+
+struct bpf_link *link = bpf_program__attach_lsm(prog);
+/* Policy is now active; unlink to remove it */
+bpf_link__destroy(link);
+```
+
+### BPF LSM Hook Coverage
+
+All hooks defined in `include/linux/lsm_hook_defs.h` are available as BPF attachment points. The hook name maps directly to the BPF section name:
+
+| LSM Hook | BPF Section |
+|----------|-------------|
+| `inode_permission` | `lsm/inode_permission` |
+| `file_open` | `lsm/file_open` |
+| `task_kill` | `lsm/task_kill` |
+| `socket_connect` | `lsm/socket_connect` |
+| `bpf` | `lsm/bpf` |
+| `sk_alloc_security` | `lsm/sk_alloc_security` |
+
+<Warning>
+  Enable BPF LSM at boot with `lsm=...,bpf` in the kernel command line. Without this, `bpf_program__attach_lsm()` will return `EINVAL`. Also enable `CONFIG_BPF_LSM=y` and `CONFIG_BPF_SYSCALL=y` in the kernel config.
+</Warning>
+
+---
+
+## SELinux and AppArmor Reference
+
+SELinux and AppArmor are the two most widely deployed LSMs and serve as the canonical reference implementations.
+
+<AccordionGroup>
+  <Accordion title="SELinux">
+    SELinux implements **type enforcement (TE)** — every process runs in a security domain (type) and every object (file, socket, etc.) has a type. Access is allowed only if a policy rule explicitly permits the `{subject_type, object_type, object_class, permission}` tuple.
+
+    SELinux stores its labels in `security.selinux` xattrs on filesystem objects and in kernel security blobs (`inode->i_security`, `sk->sk_security`, etc.).
+
+    ```bash
+    # Check SELinux status
+    getenforce
+    
+    # View process context
+    ps -Z -p $$
+    
+    # View file context
+    ls -Z /etc/passwd
+    
+    # Generate policy from audit denials
+    audit2allow -a
+    ```
+  </Accordion>
+
+  <Accordion title="AppArmor">
+    AppArmor uses **path-based access control** — profiles are matched against the absolute file paths being accessed, rather than labels on objects. This makes AppArmor easier to profile for specific applications.
+
+    Profiles can be in `enforce` (deny and log violations) or `complain` (log only) mode.
+
+    ```bash
+    # List loaded profiles
+    aa-status
+    
+    # Put a profile in complain mode
+    aa-complain /etc/apparmor.d/usr.bin.firefox
+    
+    # Parse and load a profile
+    apparmor_parser -r /etc/apparmor.d/usr.bin.firefox
+    ```
+
+    AppArmor profiles for new LSM hooks need the `#include <abstractions/base>` directive and follow the syntax:
+
+    ```text
+    /usr/bin/myapp {
+      /etc/myapp.conf r,
+      /var/log/myapp/** rw,
+      network inet stream,
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+<Info>
+  Both SELinux and AppArmor coexist with other LSMs in a stack. For example, a typical desktop Linux system may run `lockdown,capability,yama,apparmor,bpf` simultaneously. Each LSM independently evaluates its hooks; **all must allow** an operation for it to proceed.
+</Info>

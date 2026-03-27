@@ -1,0 +1,364 @@
+---
+title: Kernel Modules
+description: Load, unload, configure, sign, and build Linux kernel modules. Understand the tainted kernel flags that modules can trigger.
+---
+
+Kernel modules are object files (`.ko`) that can be loaded into and removed from the running kernel without rebooting. They extend the kernel with device drivers, filesystem support, network protocols, and other functionality.
+
+## What are kernel modules?
+
+Modules are compiled kernel code that lives outside the main kernel image. When loaded, they run in kernel space with full kernel privileges. Most hardware drivers, filesystem implementations, and many network protocols ship as modules rather than being compiled directly into the kernel (`vmlinuz`).
+
+```bash
+# Where modules live
+ls /lib/modules/$(uname -r)/kernel/
+```
+
+---
+
+## Managing modules
+
+<CardGroup cols={2}>
+  <Card title="lsmod" icon="list">
+    List all currently loaded modules, their sizes, and usage counts.
+  </Card>
+  <Card title="modprobe" icon="plus">
+    Load or remove a module and automatically handle dependencies.
+  </Card>
+  <Card title="insmod" icon="arrow-down">
+    Load a module directly from a `.ko` file, without dependency resolution.
+  </Card>
+  <Card title="rmmod" icon="minus">
+    Remove a loaded module (must not be in use).
+  </Card>
+</CardGroup>
+
+### Listing loaded modules
+
+```bash
+# Show all loaded modules
+lsmod
+
+# Output format:
+# Module                  Size  Used by
+# btrfs                1687552  0
+# blake2b_generic        20480  0
+# xor                    24576  1 btrfs
+# ...
+```
+
+The `Used by` column shows the use count and which other modules depend on a given module.
+
+```bash
+# Show detailed info about a module
+modinfo ext4
+modinfo -p ext4     # show only parameters
+```
+
+### Loading modules
+
+```bash
+# Load a module and its dependencies (preferred)
+modprobe e1000e
+
+# Load with parameters
+modprobe e1000e SmartPowerDownEnable=1
+
+# Load from a specific .ko file (no dependency resolution)
+insmod /lib/modules/$(uname -r)/kernel/drivers/net/ethernet/intel/e1000e/e1000e.ko
+```
+
+<Note>
+Use `modprobe` rather than `insmod` for everyday use. `modprobe` reads the module dependency database (`modules.dep`) and loads any required dependencies automatically.
+</Note>
+
+### Unloading modules
+
+```bash
+# Remove a module
+modprobe -r e1000e
+
+# Or:
+rmmod e1000e
+
+# Force removal even if in use (dangerous)
+rmmod -f e1000e
+```
+
+<Warning>
+Force-removing a module with `rmmod -f` can crash the kernel or corrupt data. It also sets the `R` taint flag. Only use it when you understand why the module appears in use.
+</Warning>
+
+---
+
+## Module parameters
+
+Modules expose parameters that can be set at load time or (for some) at runtime:
+
+```bash
+# View available parameters
+modinfo -p <module>
+
+# Example output for iwlwifi:
+# swcrypto:using crypto in software (default 0) (int)
+# 11n_disable:disable 11n functionality  (uint)
+# power_save:enable WiFi power management (default: disable) (int)
+
+# Set parameters at load time
+modprobe iwlwifi power_save=1 11n_disable=0
+
+# View current parameter values after loading
+cat /sys/module/iwlwifi/parameters/power_save
+
+# Change runtime-writable parameters
+echo 1 > /sys/module/iwlwifi/parameters/power_save
+```
+
+### Persistent parameters with modprobe.d
+
+Create a `.conf` file in `/etc/modprobe.d/` to set parameters every time a module is loaded:
+
+```bash
+# /etc/modprobe.d/iwlwifi.conf
+options iwlwifi power_save=1 11n_disable=0
+```
+
+---
+
+## Automatic module loading
+
+### udev and module aliases
+
+When hardware is detected, `udev` reads the device's vendor/product IDs and looks up the corresponding module via `modalias`. The kernel then calls `request_module()` to load it automatically.
+
+```bash
+# See the modalias for a device
+cat /sys/bus/pci/devices/0000:00:1f.3/modalias
+# pci:v00008086d0000A348sv000017AAsd00002233bc04sc03i00
+
+# Find which module handles this modalias
+modprobe --resolve-alias pci:v00008086d0000A348sv...
+```
+
+### /etc/modules-load.d/
+
+For modules that should always be loaded at boot regardless of hardware detection:
+
+```bash
+# /etc/modules-load.d/tun.conf
+tun
+
+# /etc/modules-load.d/loop.conf
+loop
+```
+
+On systemd systems, `systemd-modules-load.service` processes these files during early boot.
+
+---
+
+## Blacklisting modules
+
+Blacklisting prevents a module from being loaded automatically. It does not prevent manual loading with `modprobe -f` or `insmod`.
+
+```bash
+# /etc/modprobe.d/blacklist-nouveau.conf
+blacklist nouveau
+
+# Also block udev from loading it via an alias
+install nouveau /bin/false
+```
+
+The `install` directive replaces the module's load action with an arbitrary command. Using `/bin/false` makes any attempt to load the module via `modprobe` silently fail.
+
+<Tip>
+After adding a blacklist entry, regenerate the initramfs so the change takes effect at boot:
+
+```bash
+# Debian/Ubuntu
+update-initramfs -u
+
+# RHEL/Fedora
+dracut --force
+```
+</Tip>
+
+---
+
+## Module signing
+
+The kernel module signing facility cryptographically signs modules during installation and verifies signatures when modules are loaded. This prevents loading of tampered or malicious modules, and is required for Secure Boot.
+
+### How it works
+
+<Steps>
+  <Step title="Build-time key generation">
+    When `CONFIG_MODULE_SIG=y` is set, the kernel build system automatically generates a private/public keypair in `certs/signing_key.pem` (if one does not exist):
+
+    ```bash
+    openssl req -new -nodes -utf8 -sha256 -days 36500 -batch -x509 \
+        -config certs/x509.genkey \
+        -outform PEM -out certs/signing_key.pem \
+        -keyout certs/signing_key.pem
+    ```
+
+    The public key is embedded in the kernel binary. The private key is only needed during the build.
+  </Step>
+
+  <Step title="Module signing at install time">
+    With `CONFIG_MODULE_SIG_ALL=y`, all modules are signed automatically during `make modules_install`.
+
+    To manually sign a module:
+
+    ```bash
+    scripts/sign-file sha512 certs/signing_key.pem certs/signing_key.pem module.ko
+
+    # General syntax:
+    # scripts/sign-file <hash> <private-key> <x509-cert> <module.ko>
+    ```
+  </Step>
+
+  <Step title="Signature verification at load time">
+    The kernel checks the module's signature against its built-in keyring (`/.builtin_trusted_keys`) when the module is loaded. No userspace tools are involved.
+
+    ```bash
+    # View the kernel's built-in trusted keys
+    cat /proc/keys | grep -i key
+    ```
+  </Step>
+</Steps>
+
+### Kernel configuration options
+
+| Config option | Effect |
+|--------------|--------|
+| `CONFIG_MODULE_SIG` | Enable module signature verification |
+| `CONFIG_MODULE_SIG_FORCE` | Refuse to load unsigned or incorrectly signed modules |
+| `CONFIG_MODULE_SIG_ALL` | Automatically sign all modules at install time |
+| `CONFIG_MODULE_SIG_SHA512` | Use SHA-512 for module signatures |
+| `CONFIG_MODULE_SIG_KEY` | Path to the signing key (default: `certs/signing_key.pem`) |
+| `CONFIG_SYSTEM_TRUSTED_KEYS` | PEM file with additional trusted certificates |
+
+### Enforcement modes
+
+If `CONFIG_MODULE_SIG_FORCE` is **off** (permissive mode): unsigned modules load but taint the kernel with the `E` flag.
+
+If `CONFIG_MODULE_SIG_FORCE` is **on** (or `module.sig_enforce=1` is set on the kernel command line): only validly signed modules load; all others are rejected with an error.
+
+```bash
+# Enable enforcement at boot without recompiling
+# Add to bootloader command line:
+module.sig_enforce=1
+```
+
+### Protecting the private key
+
+<Warning>
+The private signing key must be stored securely. Anyone who obtains it can sign malicious modules. After completing a build, either delete the private key or move it to a hardware security module (HSM) or encrypted offline storage.
+</Warning>
+
+```bash
+# Delete the private key after the build
+shred -u certs/signing_key.pem
+
+# Or store it separately and reference via CONFIG_MODULE_SIG_KEY
+CONFIG_MODULE_SIG_KEY="/path/to/secure/signing_key.pem"
+```
+
+---
+
+## Out-of-tree modules
+
+Modules not included in the mainline kernel source are called out-of-tree (OOT) modules. Common examples include proprietary GPU drivers (NVIDIA), ZFS, VirtualBox kernel modules, and vendor-specific drivers.
+
+### Building an out-of-tree module
+
+```bash
+# Prerequisites: kernel headers for the running kernel
+apt install linux-headers-$(uname -r)   # Debian/Ubuntu
+dnf install kernel-devel-$(uname -r)    # Fedora/RHEL
+
+# Build against the running kernel
+cd /path/to/module/source
+make -C /lib/modules/$(uname -r)/build M=$(pwd) modules
+
+# Install
+make -C /lib/modules/$(uname -r)/build M=$(pwd) modules_install
+depmod -a
+```
+
+### DKMS — Dynamic Kernel Module Support
+
+DKMS automatically rebuilds out-of-tree modules when a new kernel is installed:
+
+```bash
+# Install DKMS framework
+apt install dkms
+
+# Add a module to DKMS management
+dkms add -m mymodule -v 1.0
+dkms build -m mymodule -v 1.0
+dkms install -m mymodule -v 1.0
+
+# Status of all DKMS modules
+dkms status
+```
+
+---
+
+## Tainted kernels
+
+The kernel marks itself as "tainted" when certain events occur that may affect its reliability or supportability. Taint flags are visible in kernel oops and panic messages, and via `/proc/sys/kernel/tainted`.
+
+```bash
+# Check if the kernel is tainted
+cat /proc/sys/kernel/tainted
+# 0 = not tainted
+# Non-zero = tainted (the value encodes which flags are set)
+
+# Decode the taint value
+for i in $(seq 18); do
+  echo $((i-1)) $(( $(cat /proc/sys/kernel/tainted) >> (i-1) & 1 ))
+done
+```
+
+### Taint flag reference
+
+| Bit | Flag | Value | Reason |
+|-----|------|-------|--------|
+| 0 | P | 1 | Proprietary module loaded |
+| 1 | F | 2 | Module force-loaded (`insmod -f`) |
+| 2 | S | 4 | Kernel running on out-of-specification hardware |
+| 3 | R | 8 | Module force-unloaded (`rmmod -f`) |
+| 4 | M | 16 | Machine Check Exception (MCE) occurred |
+| 5 | B | 32 | Bad page reference or unexpected page flags |
+| 6 | U | 64 | Taint requested by userspace |
+| 7 | D | 128 | Kernel died recently (oops or BUG) |
+| 8 | A | 256 | ACPI table overridden by user |
+| 9 | W | 512 | Kernel issued a warning |
+| 10 | C | 1024 | Staging driver loaded |
+| 11 | I | 2048 | Workaround applied for platform firmware bug |
+| 12 | O | 4096 | Out-of-tree module loaded |
+| 13 | E | 8192 | Unsigned module loaded |
+| 14 | L | 16384 | Soft lockup occurred |
+| 15 | K | 32768 | Kernel has been live-patched |
+| 16 | X | 65536 | Auxiliary taint (used by Linux distributors) |
+| 17 | T | 131072 | Kernel built with struct randomization plugin |
+| 18 | N | 262144 | In-kernel test (e.g., KUnit) was run |
+| 19 | J | 524288 | Userspace used a mutating debug operation via fwctl |
+
+### Reading taint flags in oops messages
+
+```text
+CPU: 0 PID: 4424 Comm: insmod Tainted: P        W  O      6.8.0 #1
+```
+
+In this example:
+- `P` = proprietary module loaded (bit 0)
+- `W` = kernel issued a warning (bit 9)
+- `O` = out-of-tree module loaded (bit 12)
+
+<Note>
+Kernel developers frequently decline to investigate bug reports from tainted kernels, because the taint event itself could be the cause of the bug. Always try to reproduce issues on an untainted kernel before filing a bug report.
+</Note>
+
+The kernel remains tainted even after the triggering event is undone (e.g., unloading a proprietary module) to indicate that the kernel's state may no longer be fully trustworthy.

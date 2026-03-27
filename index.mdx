@@ -1,97 +1,96 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Linux Kernel Documentation"
+description: "The official documentation hub for the Linux kernel — the core of every Linux operating system, powering billions of devices worldwide."
 ---
 
-## Setting up
+The Linux kernel manages hardware resources, orchestrates processes, and provides the foundational services that all Linux-based software depends on. Whether you're building kernel modules, writing device drivers, tuning a production system, or contributing patches upstream, this documentation covers what you need.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Build the Kernel" icon="hammer" href="/quickstart-build">
+    Compile and boot your first custom kernel from source
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Contribute a Patch" icon="code-pull-request" href="/contributing">
+    Learn the patch submission process and community guidelines
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Kernel Internals" icon="microchip" href="/internals/architecture">
+    Explore memory management, scheduling, networking, and filesystems
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Driver Development" icon="plug" href="/drivers/overview">
+    Write device drivers using the kernel's device model and APIs
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Who are you?
 
-Everything you need to create world-class documentation.
+<CardGroup cols={2}>
+  <Card title="New Kernel Developer" icon="seedling" href="/development/coding-style">
+    Start with coding style, patch workflow, and development tools
+  </Card>
+  <Card title="System Administrator" icon="server" href="/admin/kernel-parameters">
+    Configure kernel parameters, sysctl tuning, and module management
+  </Card>
+  <Card title="Security Researcher" icon="shield-halved" href="/admin/security-hardening">
+    Explore LSMs, seccomp, and kernel self-protection features
+  </Card>
+  <Card title="Hardware Vendor" icon="circuit-board" href="/drivers/device-model">
+    Integrate new hardware with the driver model and bus frameworks
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Quick start
 
-## Need inspiration?
+<Steps>
+  <Step title="Get the source">
+    Clone the Linux kernel repository from the official mirror:
+    ```bash
+    git clone https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
+    cd linux
+    ```
+  </Step>
+  <Step title="Install build dependencies">
+    Install the required tools for your distribution:
+    ```bash
+    # Debian/Ubuntu
+    sudo apt install build-essential libncurses-dev bison flex libssl-dev libelf-dev
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+    # Fedora/RHEL
+    sudo dnf install gcc make ncurses-devel bison flex openssl-devel elfutils-libelf-devel
+    ```
+  </Step>
+  <Step title="Configure and build">
+    Use your current running kernel's config as a starting point:
+    ```bash
+    cp /boot/config-$(uname -r) .config
+    make olddefconfig
+    make -j$(nproc)
+    ```
+  </Step>
+  <Step title="Install and reboot">
+    ```bash
+    sudo make modules_install
+    sudo make install
+    sudo reboot
+    ```
+  </Step>
+</Steps>
+
+## Explore the API
+
+<CardGroup cols={2}>
+  <Card title="Memory Allocation" icon="memory" href="/api/memory-allocation">
+    kmalloc, vmalloc, and the slab allocator APIs
+  </Card>
+  <Card title="Locking Primitives" icon="lock" href="/api/locking-primitives">
+    Spinlocks, mutexes, RW semaphores, and lockdep
+  </Card>
+  <Card title="Workqueue API" icon="list-check" href="/api/workqueue">
+    Deferred and concurrent work execution in the kernel
+  </Card>
+  <Card title="RCU Mechanism" icon="arrows-rotate" href="/api/rcu">
+    Read-Copy-Update for high-performance concurrent access
+  </Card>
+</CardGroup>
+
+<Note>
+  The Linux kernel is licensed under GPLv2. All contributions must comply with the Developer Certificate of Origin (DCO). See the [contributing guide](/contributing) for details.
+</Note>
